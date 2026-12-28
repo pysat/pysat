@@ -3,6 +3,12 @@ Change Log
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+[3.3.0] - Unreleased
+--------------------
+* Breaking Change
+  * Raise `ValueError` when a new metadata label conflicts with an existing
+    `Meta` label attribute, replacing the previous deprecation warning
+
 [3.2.3] - 2026-06-XX
 --------------------
 * Bug Fix
