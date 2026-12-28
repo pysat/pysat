@@ -434,34 +434,36 @@ class TestMeta(object):
         assert self.meta == self.meta
         return
 
-    def test_equality_deprecated(self):
-        """Test that meta equality works with identically set objects."""
+    @pytest.mark.parametrize("label_key", ["units", "name", "notes", "desc",
+                                           "min_val", "max_val", "fill_val"])
+    def test_conflicting_metadata_label_raises(self, label_key):
+        """Test that metadata labels conflicting with Meta attributes fail.
 
-        # TODO(#1230): Update test
-        # Add identical data to the test and comparison meta objects
-        cmeta = pysat.Meta()
+        Parameters
+        ----------
+        label_key : str
+            metadata key being tested
 
-        for mobj in [self.meta, cmeta]:
-            # Ensure that meta is defined using string.
-            # Confirm Deprecation when using conflicting names
-            with pytest.deprecated_call():
-                mobj['test_var'] = {"units": 'testU',
-                                    "name": 'test variable',
-                                    "notes": 'test notes',
-                                    "desc": 'test description',
-                                    "min_val": 0.0,
-                                    "max_val": 10.0,
-                                    "fill_val": -1.0}
-
-        # Test the equality
-        assert cmeta == self.meta, "identical meta objects differ"
-
+        """
+        labels = dict(pysat.Meta().labels.label_attrs)
+        defaults = pysat.Meta().labels
+        custom = {attr: (key, defaults.label_type[attr])
+                  for key, attr in labels.items()}
+        if label_key in labels:
+            # Rename the default key so that using the attribute name itself
+            # creates a conflicting new label.
+            custom[label_key] = ('custom_' + label_key,
+                                 custom[label_key][1])
+        meta = pysat.Meta(labels=custom)
+        before = dict(meta.labels.label_attrs)
+        with pytest.raises(ValueError, match="conflicts with a label"):
+            meta['test_var'] = {label_key: 'test value'}
+        assert meta.labels.label_attrs == before
         return
 
     def test_equality_future(self):
         """Test that meta equality works with identically set objects."""
 
-        # TODO(#1230): Update test
         # Add identical data to the test and comparison meta objects
         cmeta = pysat.Meta()
 
@@ -519,45 +521,6 @@ class TestMeta(object):
         assert emeta != self.meta, "meta equality not detectinng differences"
         return
 
-    @pytest.mark.parametrize("label_key", ["units", "name", "notes", "desc",
-                                           "min_val", "max_val", "fill_val"])
-    def test_value_inequality_deprecated(self, label_key):
-        """Test that meta inequality works without copy.
-
-        Parameters
-        ----------
-        label_key : str
-            metadata key being tested
-
-        """
-
-        # TODO(#1230): Update test
-        # Add different data to the test and comparison meta objects
-        meta_dict = {"units": 'testU',
-                     "name": 'test variable',
-                     "notes": "test notes",
-                     "desc": "test description",
-                     "min_val": 0.0,
-                     "max_val": 10.0,
-                     "fill_val": -1.0}
-
-        # Ensure these strings raise a deprecation error
-        with pytest.deprecated_call():
-            self.meta['test_var'] = meta_dict
-
-        if isinstance(meta_dict[label_key], str):
-            meta_dict[label_key] = "different"
-        else:
-            meta_dict[label_key] = 99.0
-
-        cmeta = pysat.Meta()
-        cmeta['test_var'] = meta_dict
-
-        # Test the equality
-        assert cmeta != self.meta, \
-            "differences not detected in label {:s}".format(label_key)
-        return
-
     @pytest.mark.parametrize("label_key", ["custom_units", "custom_name",
                                            "custom_notes", "custom_desc",
                                            "custom_min_val", "custom_max_val",
@@ -572,7 +535,6 @@ class TestMeta(object):
 
         """
 
-        # TODO(#1230): Update test
         # Add different data to the test and comparison meta objects
         meta_dict = {"custom_units": 'testU',
                      "custom_name": 'test variable',

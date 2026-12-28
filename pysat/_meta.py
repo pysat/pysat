@@ -454,25 +454,12 @@ class Meta(object):
                         # Ensure new label doesn't conflict with an
                         # existing meta.labels attribute.
                         if iattr.lower() in self.labels.label_attrs.values():
-                            # Create new column in metadata with default values
-                            # for the new collision attribute
-                            # TODO(#1230): Replace Deprecation with an Error
-                            fill = self.labels.default_values_from_type(itype)
-                            self._data.loc[:, ikey] = np.array(
-                                [fill] * len(self._data.index), dtype=itype)
-
-                            # Raise a warning
                             estr = ''.join(["The supplied metadata label '",
                                             iattr, "' conflicts with a label ",
-                                            "already present. This warning ",
-                                            "will be an error in v3.3. ",
-                                            "Continued use now may result in ",
-                                            "unexpected behaviors. You may ",
-                                            "use a custom labels class to ",
-                                            "achieve what you want instead."
-                                            ])
-                            warnings.warn(estr,
-                                          DeprecationWarning, stacklevel=2)
+                                            "already present. You may use a ",
+                                            "custom labels class to achieve ",
+                                            "what you want instead."])
+                            raise ValueError(estr)
 
                         self.labels.update(iattr, ikey, itype)
 
