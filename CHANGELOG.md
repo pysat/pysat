@@ -17,6 +17,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   * Updated broken links in the documentation
   * Improved test reliability on windows
   * Improved pysat.Instrument's robustness against race conditions
+  * Fixed xarray warnings in `remove_leading_text` by only renaming variables
+    whose names change (#1164)
 * Maintenance
   * Established minimum allowed versions of all dependencies.
   * Cycle Python support to 3.10-3.14

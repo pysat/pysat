@@ -181,9 +181,13 @@ def remove_leading_text(inst, target=None):
             inst.data = inst.data.rename(
                 columns=lambda x: x.split(prepend_str)[-1])
         else:
+            # Only rename variables whose name changes. Renaming an indexed
+            # coordinate, such as 'time', to itself raises an xarray warning.
             map_keys = {}
             for key in inst.data.variables.keys():
-                map_keys[key] = key.split(prepend_str)[-1]
+                new_key = key.split(prepend_str)[-1]
+                if new_key != key:
+                    map_keys[key] = new_key
             inst.data = inst.data.rename(name_dict=map_keys)
 
         inst.meta.data = inst.meta.data.rename(
