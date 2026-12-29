@@ -14,6 +14,7 @@ import datetime as dt
 from os import path
 import pandas as pds
 import pytest
+import warnings
 
 import pysat
 from pysat.instruments.methods import general as gen
@@ -256,6 +257,21 @@ class TestRemoveLeadTextXarray(TestRemoveLeadText):
         # Check prepended text removed from metadata
         assert '_profiles' in self.testInst.meta.keys()
         assert 'ages' in self.testInst.meta.keys()
+        return
+
+    def test_remove_names_keeps_time_index(self):
+        """Test that the time index is not renamed to itself."""
+
+        time_index = self.testInst.index
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            gen.remove_leading_text(self.testInst, target='variable')
+
+        # Check that the variables were renamed without changing the index
+        assert '_profiles' in self.testInst.data.variables
+        assert 'time' in self.testInst.data.indexes
+        assert self.testInst.index.equals(time_index)
         return
 
 
