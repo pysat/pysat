@@ -3,6 +3,12 @@ Change Log
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+[3.3.0] - Unreleased
+--------------------
+* New Features
+  * Added boolean mask support for 1-D and multidimensional data access and
+    assignment in `Instrument.__getitem__` and `Instrument.__setitem__` (#1231)
+
 [3.2.3] - 2026-06-XX
 --------------------
 * Bug Fix

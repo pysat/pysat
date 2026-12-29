@@ -983,6 +983,134 @@ class InstAccessTests(object):
             assert inst_subset.sizes[self.xarray_epoch_name] == len(index)
         return
 
+    @pytest.mark.parametrize("mask_type", ["ndarray", "list", "native"])
+    @pytest.mark.parametrize("pattern", ["subset", "all_true", "all_false"])
+    def test_data_access_by_boolean_mask(self, mask_type, pattern):
+        """Test 1-D boolean mask data access across supported mask types.
+
+        Parameters
+        ----------
+        mask_type : str
+            Container type for the mask ('ndarray', 'list', or 'native').
+        pattern : str
+            Mask selection pattern ('subset', 'all_true', or 'all_false').
+
+        """
+
+        self.testInst.load(self.ref_time.year, self.ref_doy)
+        npts = len(self.testInst.index)
+        if pattern == "all_true":
+            raw_mask = np.ones(npts, dtype=bool)
+        elif pattern == "all_false":
+            raw_mask = np.zeros(npts, dtype=bool)
+        else:
+            raw_mask = np.zeros(npts, dtype=bool)
+            raw_mask[::2] = True
+
+        if mask_type == "ndarray":
+            mask = raw_mask
+        elif mask_type == "list":
+            mask = raw_mask.tolist()
+        elif self.testInst.pandas_format:
+            mask = pds.Series(raw_mask, index=self.testInst.index)
+        else:
+            mask = xr.DataArray(raw_mask, dims=(self.xarray_epoch_name,),
+                                coords={self.xarray_epoch_name:
+                                        self.testInst.data[
+                                            self.xarray_epoch_name]})
+
+        expected_n = int(np.count_nonzero(raw_mask))
+        expected_mlt = self.testInst.data['mlt'].values[raw_mask]
+
+        # Whole-instrument boolean mask selection
+        sub_all = self.testInst[mask]
+        if self.testInst.pandas_format:
+            assert len(sub_all) == expected_n, "Unexpected masked row count"
+        else:
+            assert sub_all.sizes[self.xarray_epoch_name] == expected_n, (
+                "Unexpected masked epoch size")
+        assert np.array_equal(sub_all['mlt'].values, expected_mlt), (
+            "Masked whole-instrument 'mlt' values do not match")
+
+        # Single-variable boolean mask selection
+        sub_var = self.testInst[mask, 'mlt']
+        assert np.array_equal(sub_var.values, expected_mlt), (
+            "Masked single-variable 'mlt' values do not match")
+
+        # Multi-variable boolean mask selection
+        sub_multi = self.testInst[mask, ['mlt', 'uts']]
+        assert np.array_equal(sub_multi['mlt'].values, expected_mlt), (
+            "Masked multi-variable 'mlt' values do not match")
+        assert np.array_equal(
+            sub_multi['uts'].values,
+            self.testInst.data['uts'].values[raw_mask]), (
+            "Masked multi-variable 'uts' values do not match")
+        return
+
+    @pytest.mark.parametrize("mask_type", ["ndarray", "list", "native"])
+    @pytest.mark.parametrize("assign_mode", ["scalar", "subset_array",
+                                             "with_meta", "all_false"])
+    def test_setting_partial_data_by_boolean_mask(self, mask_type,
+                                                  assign_mode):
+        """Test 1-D boolean mask data assignment across supported mask types.
+
+        Parameters
+        ----------
+        mask_type : str
+            Container type for the mask ('ndarray', 'list', or 'native').
+        assign_mode : str
+            Assignment style ('scalar', 'subset_array', 'with_meta', or
+            'all_false').
+
+        """
+
+        self.testInst.load(self.ref_time.year, self.ref_doy)
+        self.testInst['doubleMLT'] = 2. * self.testInst['mlt']
+        orig = self.testInst['doubleMLT'].values.copy()
+        npts = len(self.testInst.index)
+
+        raw_mask = np.zeros(npts, dtype=bool)
+        if assign_mode != "all_false":
+            raw_mask[1::3] = True
+
+        if mask_type == "ndarray":
+            mask = raw_mask
+        elif mask_type == "list":
+            mask = raw_mask.tolist()
+        elif self.testInst.pandas_format:
+            mask = pds.Series(raw_mask, index=self.testInst.index)
+        else:
+            mask = xr.DataArray(raw_mask, dims=(self.xarray_epoch_name,),
+                                coords={self.xarray_epoch_name:
+                                        self.testInst.data[
+                                            self.xarray_epoch_name]})
+
+        n_true = int(np.count_nonzero(raw_mask))
+        if assign_mode == "scalar":
+            self.testInst[mask, 'doubleMLT'] = -1.0
+            expected_masked = np.full(n_true, -1.0)
+        elif assign_mode == "subset_array":
+            repl = np.arange(1, n_true + 1, dtype=np.float64) * -10.0
+            self.testInst[mask, 'doubleMLT'] = repl
+            expected_masked = repl
+        elif assign_mode == "with_meta":
+            self.testInst[mask, 'doubleMLT'] = {'data': -5.0,
+                                                'units': 'masked_hours'}
+            expected_masked = np.full(n_true, -5.0)
+            assert self.testInst.meta['doubleMLT'].units == 'masked_hours', (
+                "Metadata was not updated during boolean mask assignment")
+        else:
+            self.testInst[mask, 'doubleMLT'] = -99.0
+            expected_masked = np.array([], dtype=np.float64)
+
+        assert np.array_equal(self.testInst[mask, 'doubleMLT'].values,
+                              expected_masked), (
+            "Masked elements do not match assigned values")
+        assert np.array_equal(self.testInst[~raw_mask, 'doubleMLT'].values,
+                              orig[~raw_mask]), (
+            "Unmasked elements were unexpectedly modified")
+        return
+
     @pytest.mark.parametrize("values", [
         {'help': 'I need somebody'}, {'UTS': 'litte_uts', 'mlt': 'big_mlt'},
         {'utS': 'uts1', 'help': {'me': 'do', 'things': 'well'}}])
