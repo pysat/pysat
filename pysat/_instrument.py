@@ -741,9 +741,9 @@ class Instrument(object):
 
         Parameters
         ----------
-        key : str, tuple, or dict
-            Data variable name, tuple with a slice, or dict used to locate
-            desired data.
+        key : str, tuple, dict, or array-like
+            Data variable name, boolean mask, tuple with a slice or mask, or
+            dict used to locate desired data.
         data : pds.DataFrame, xr.Dataset, or NoneType
             Desired data object to select from or None to use `data` attribute
 
@@ -751,6 +751,8 @@ class Instrument(object):
         ------
         ValueError
             When an underlying error for data access is raised
+        IndexError
+            When a boolean mask has an incompatible length or shape
 
         Note
         ----
@@ -783,6 +785,11 @@ class Instrument(object):
             # Slicing by name and row/date (pandas only)
             inst[datetime1:datetime2, 'name1':'name2']
 
+            # By boolean mask
+            mask = inst['name'] > 0
+            inst[mask]
+            inst[mask, 'name']
+
         """
         if data is None:
             data = self.data
@@ -791,15 +798,19 @@ class Instrument(object):
             if isinstance(key, str):
                 return data[key]
             elif isinstance(key, tuple):
+                row_key = key[0]
+                if isinstance(row_key, xr.DataArray) and _is_boolean_mask(
+                        row_key):
+                    row_key = np.asarray(row_key.values, dtype=bool)
                 try:
                     # Pass keys directly through
-                    return data.loc[key[0], key[1]]
+                    return data.loc[row_key, key[1]]
                 except (KeyError, TypeError) as err1:
                     # TypeError for single integer. KeyError for list, array,
                     # slice of integers. Assume key[0] is integer
                     # (including list or slice).
                     try:
-                        return data.loc[data.index[key[0]], key[1]]
+                        return data.loc[data.index[row_key], key[1]]
                     except IndexError as err2:
                         err_message = '\n'.join(("original messages:",
                                                  str(err1), str(err2)))
@@ -807,6 +818,10 @@ class Instrument(object):
                             "Check requested indexes, data may not exist. ",
                             "Requested variable: ", repr(key[1]), ", requested",
                             " indexes: ", repr(key[0]), ". ", err_message)))
+            elif _is_boolean_mask(key):
+                if isinstance(key, xr.DataArray):
+                    key = np.asarray(key.values, dtype=bool)
+                return data[key]
             else:
                 try:
                     # Integer based indexing
@@ -823,22 +838,28 @@ class Instrument(object):
 
         Parameters
         ----------
-        key : str, tuple, or dict
-            Data variable name, tuple with a slice, or dict used to locate
-            desired data
+        key : str, tuple, dict, or array-like
+            Data variable name, boolean mask, tuple with a slice or mask, or
+            dict used to locate desired data
         data : xr.Dataset or NoneType
             Desired data object to select from or None to use `data` attribute
 
         Returns
         -------
-        xr.Dataset
-            Dataset of with only the desired values
+        xr.Dataset or xr.DataArray
+            Dataset or DataArray with only the desired values. When indexing a
+            multidimensional variable with a multidimensional boolean mask, a
+            DataArray indexed pointwise along a `'points'` dimension is
+            returned with original coordinates preserved.
 
         Raises
         ------
         ValueError
             Data access issues, passed from underlying xarray library, or a
             mismatch of indices and dimensions
+        IndexError
+            When a boolean mask has an incompatible length, shape, or
+            coordinates
 
         Note
         ----
@@ -864,6 +885,13 @@ class Instrument(object):
 
             # Slicing by date, inclusive
             inst[datetime1:datetime2, 'name']
+
+            # By 1-D or multidimensional boolean mask
+            mask = inst['name'] > 0
+            inst[mask]
+            inst[mask, 'name']
+            nd_mask = inst['profiles'] > 0
+            inst[nd_mask, 'profiles']
 
         """
         if data is None:
@@ -892,11 +920,29 @@ class Instrument(object):
                 else:
                     data_subset = data[key[1]]
 
+                if _is_boolean_mask(key[0]):
+                    return _getitem_xarray_mask(key[0], data_subset,
+                                                epoch_names)
+
+                if (isinstance(key[0], tuple)
+                        and isinstance(data_subset, xr.DataArray)
+                        and len(key[0]) == len(data_subset.dims)):
+                    indict = _build_xarray_indict(data_subset.dims, key[0])
+                    return data_subset[indict]
+
                 # Build the key indexers, only allowing coordinates to be
                 # treated independently.
-                # If the input is a tuple, `key[0]` must be linked to the epoch.
-                key_dict = {'indexers': {epoch_name: key[0]
-                                         for epoch_name in epoch_names}}
+                matched_epochs = [ename for ename in epoch_names
+                                  if ename in data_subset.dims]
+                if len(matched_epochs) > 0:
+                    key_dict = {'indexers': {ename: key[0]
+                                             for ename in matched_epochs}}
+                elif len(data_subset.dims) == 1:
+                    key_dict = {'indexers': {dname: key[0]
+                                             for dname in data_subset.dims}}
+                else:
+                    key_dict = {'indexers': {epoch_name: key[0]
+                                             for epoch_name in epoch_names}}
 
                 try:
                     # Assume key[0] is an integer
@@ -918,10 +964,7 @@ class Instrument(object):
 
                     # Construct a dictionary with dimensions as keys and the
                     # indexes to select for each dimension as values
-                    indict = dict()
-                    for i, dim in enumerate(self[var_name].dims):
-                        indict[dim] = key[0][i]
-
+                    indict = _build_xarray_indict(self[var_name].dims, key[0])
                     return data[var_name][indict]
             else:
                 # Multidimensional indexing where the multiple dimensions are
@@ -934,12 +977,12 @@ class Instrument(object):
 
                 # Construct a dictionary with dimensions as keys and the
                 # indexes to select for each dimension as values
-                indict = dict()
-                for i, dim in enumerate(self[var_name].dims):
-                    indict[dim] = key[i]
-
+                indict = _build_xarray_indict(self[var_name].dims, key[:-1])
                 return data[var_name][indict]
         else:
+            if _is_boolean_mask(key):
+                return _getitem_xarray_mask(key, data, epoch_names)
+
             try:
                 # Grab a particular variable by name
                 return data[key]
@@ -975,11 +1018,12 @@ class Instrument(object):
 
         Parameters
         ----------
-        key : str, tuple, dict
-            String label, or dict or tuple of indices for new data
-        new_data : dict, pandas.DataFrame, or xarray.Dataset
-            New data as a dict (assigned with key 'data'), DataFrame, or
-            Dataset
+        key : str, tuple, dict, or array-like
+            String label, boolean mask, or dict or tuple of indices/masks for
+            new data
+        new_data : dict, pandas.DataFrame, xarray.Dataset, or array-like
+            New data as a dict (assigned with key 'data'), DataFrame, Dataset,
+            scalar, or array matching the target selection
 
         Examples
         --------
@@ -995,12 +1039,18 @@ class Instrument(object):
                             'long_name':long_name,
                             'units':units}
 
+            # Assignment with a boolean mask (1-D or multidimensional)
+            mask = inst['name'] < 0
+            inst[mask, 'name'] = np.nan
+
         Raises
         ------
         ValueError
             If underlying data's datetime index not stored as `Epoch` or `time`.
             If tuple not used when assigning dimensions for new multidimensional
-            data.
+            data, or if boolean mask dimensions are incompatible with target.
+        IndexError
+            If a boolean mask has an incompatible length, shape, or coordinates.
 
         Warnings
         --------
@@ -1027,6 +1077,19 @@ class Instrument(object):
         # slice, and a name
         if self.pandas_format:
             if isinstance(key, tuple):
+                if _is_boolean_mask(key[0]):
+                    row_key = (np.asarray(key[0].values, dtype=bool)
+                               if isinstance(key[0], xr.DataArray) else key[0])
+                    meta_update = {}
+                    in_val = new
+                    if isinstance(new, dict) and 'data' in new:
+                        in_val = new.pop('data')
+                        meta_update = new
+                    self.data.loc[row_key, key[1]] = in_val
+                    self._update_data_types(key[1])
+                    self.meta[key[1]] = meta_update
+                    return
+
                 # Evaluate the data type used for indexing
                 if issubclass(type(key[0]), slice):
                     if key[0].start is None:
@@ -1051,6 +1114,14 @@ class Instrument(object):
 
                 self._update_data_types(key[1])
                 self.meta[key[1]] = {}
+                return
+            elif _is_boolean_mask(key):
+                row_key = (np.asarray(key.values, dtype=bool)
+                           if isinstance(key, xr.DataArray) else key)
+                in_val = new.pop('data') if (
+                    isinstance(new, dict) and 'data' in new) else new
+                self.data[row_key] = in_val
+                self._update_data_types(list(self.variables))
                 return
             elif not isinstance(new, dict):
                 # Make it a dict to simplify downstream processing
@@ -1083,6 +1154,14 @@ class Instrument(object):
                                                 epoch_names[0]]))
                 epoch_name = epoch_names[0]
 
+            # Find secondary time indexes for mask dimension matching
+            if len(self.data.indexes) > 1:
+                for ind in self.data.indexes.keys():
+                    if all([ind != epoch_names[0],
+                            self.data.indexes[ind].dtype
+                            == self.data.indexes[epoch_names[0]].dtype]):
+                        epoch_names.append(ind)
+
             if isinstance(key, tuple):
                 # User provided more than one thing in assignment location
                 # something like, index integers and a variable name,
@@ -1091,12 +1170,38 @@ class Instrument(object):
                 var_key = key[-1]
                 ind_keys = key[:-1]
 
+                if len(ind_keys) == 1 and _is_boolean_mask(ind_keys[0]):
+                    if isinstance(var_key, str):
+                        self.data[var_key] = _setitem_xarray_mask(
+                            self.data[var_key], ind_keys[0], in_data,
+                            epoch_names)
+                    elif isinstance(var_key, list):
+                        for vname in var_key:
+                            v_in = (in_data[vname]
+                                    if isinstance(in_data, (xr.Dataset,
+                                                            pds.DataFrame))
+                                    else in_data)
+                            self.data[vname] = _setitem_xarray_mask(
+                                self.data[vname], ind_keys[0], v_in,
+                                epoch_names)
+                    else:
+                        raise ValueError(' '.join((
+                            'Unsupported variable selector for boolean mask',
+                            'assignment:', repr(var_key))))
+                    self._update_data_types(var_key)
+                    self.meta[var_key] = new
+                    return
+
+                if len(ind_keys) == 1 and isinstance(ind_keys[0], tuple):
+                    ind_keys = ind_keys[0]
+                    if len(ind_keys) != len(self[var_key].dims):
+                        raise ValueError("indices don't match data dimensions")
+                elif len(ind_keys) > len(self[var_key].dims):
+                    raise ValueError("indices don't match data dimensions")
+
                 # Construct dictionary of dimensions and locations for
                 # xarray standards.
-                indict = {}
-                for i, dim in enumerate(self[var_key].dims):
-                    if i < len(ind_keys):
-                        indict[dim] = ind_keys[i]
+                indict = _build_xarray_indict(self[var_key].dims, ind_keys)
 
                 # Try loading using two different methods, using a catch
                 try:
@@ -1111,6 +1216,10 @@ class Instrument(object):
                 self._update_data_types(var_key)
                 self.meta[var_key] = new
                 return
+            elif _is_boolean_mask(key):
+                raise ValueError(' '.join((
+                    'Boolean mask assignment for xarray Instruments requires',
+                    'specifying a data variable name.')))
             elif isinstance(key, str):
                 # Assigning basic variables
                 if isinstance(in_data, (xr.DataArray, tuple)):
@@ -3844,6 +3953,374 @@ class Instrument(object):
 
 # ----------------------------------------------------------------------------
 #   Utilities and variables supporting the Instrument Object
+
+
+def _is_boolean_list(key):
+    """Determine whether a Python list is a rectangular boolean mask.
+
+    Parameters
+    ----------
+    key : list
+        List to inspect.
+
+    Returns
+    -------
+    bool
+        True if `key` is a non-empty rectangular list of booleans.
+
+    """
+    elem = key
+    while isinstance(elem, list):
+        if len(elem) == 0:
+            return False
+        elem = elem[0]
+    if not isinstance(elem, (bool, np.bool_)):
+        return False
+    try:
+        arr = np.asarray(key)
+    except ValueError:
+        return False
+    return arr.ndim > 0 and bool(np.issubdtype(arr.dtype, np.bool_))
+
+
+def _is_boolean_mask(key):
+    """Determine whether an indexing key is a boolean mask.
+
+    Parameters
+    ----------
+    key : any
+        Candidate indexing object.
+
+    Returns
+    -------
+    bool
+        True if `key` is a 1-D or N-D boolean mask, False otherwise.
+
+    """
+    if isinstance(key, (bool, np.bool_, str, bytes, slice, dict)):
+        return False
+    if isinstance(key, (np.ndarray, xr.DataArray)):
+        return key.ndim > 0 and bool(np.issubdtype(key.dtype, np.bool_))
+    if isinstance(key, (pds.Series, pds.Index)):
+        return bool(pds.api.types.is_bool_dtype(key.dtype))
+    if isinstance(key, pds.DataFrame):
+        return (len(key.columns) > 0
+                and all(pds.api.types.is_bool_dtype(dtp)
+                        for dtp in key.dtypes))
+    if isinstance(key, list):
+        return _is_boolean_list(key)
+    return False
+
+
+def _build_xarray_indict(dims, ind_keys):
+    """Construct a dimension-to-indexer dictionary for xarray indexing.
+
+    Parameters
+    ----------
+    dims : tuple of str
+        Dimension names of the target xarray variable.
+    ind_keys : tuple or list
+        Per-dimension indexers aligned with `dims`.
+
+    Returns
+    -------
+    dict
+        Mapping from dimension name to xarray-compatible indexer.
+
+    """
+    indict = {}
+    for i, dim in enumerate(dims):
+        if i < len(ind_keys):
+            ikey = ind_keys[i]
+            if isinstance(ikey, (pds.Series, pds.Index)) and _is_boolean_mask(
+                    ikey):
+                ikey = np.asarray(ikey, dtype=bool)
+            indict[dim] = ikey
+    return indict
+
+
+def _validate_dataarray_mask(mask, target):
+    """Validate and align an `xr.DataArray` boolean mask against a target.
+
+    Parameters
+    ----------
+    mask : xr.DataArray
+        Boolean DataArray mask.
+    target : xr.DataArray or xr.Dataset
+        Target xarray object to index.
+
+    Returns
+    -------
+    mask_da : xr.DataArray
+        Boolean DataArray aligned to target dimension order.
+    mask_dims : tuple of str
+        Target dimension names matched by `mask_da`.
+    mask_np : np.ndarray
+        Boolean NumPy array view of `mask_da`.
+
+    Raises
+    ------
+    ValueError
+        If `mask` dimensions are not present in `target`.
+    IndexError
+        If `mask` sizes or coordinates conflict with `target`.
+
+    """
+    missing = [dim for dim in mask.dims if dim not in target.dims]
+    if missing:
+        raise ValueError(' '.join(('Boolean mask dimensions', repr(mask.dims),
+                                   'do not match data dimensions',
+                                   repr(tuple(target.dims)))))
+
+    for dim in mask.dims:
+        if mask.sizes[dim] != target.sizes[dim]:
+            raise IndexError(' '.join(('Boolean mask length',
+                                       repr(mask.sizes[dim]), 'along',
+                                       repr(dim), 'does not match size',
+                                       repr(target.sizes[dim]))))
+        if (dim in mask.coords and dim in target.coords
+                and not np.array_equal(mask.coords[dim].values,
+                                       target.coords[dim].values)):
+            raise IndexError(' '.join(('Coordinate', repr(dim),
+                                       'on boolean mask does not match',
+                                       'target coordinate.')))
+
+    if isinstance(target, xr.DataArray):
+        ordered_dims = tuple(dim for dim in target.dims if dim in mask.dims)
+        if ordered_dims != mask.dims:
+            mask = mask.transpose(*ordered_dims)
+
+    return mask, mask.dims, np.asarray(mask.values, dtype=bool)
+
+
+def _resolve_1d_xarray_mask_dims(mask_len, target, epoch_names):
+    """Resolve target dimension(s) for an unlabeled 1-D boolean mask.
+
+    Parameters
+    ----------
+    mask_len : int
+        Length of the 1-D boolean mask.
+    target : xr.DataArray or xr.Dataset
+        Target xarray object.
+    epoch_names : list of str
+        Candidate epoch dimension names in priority order.
+
+    Returns
+    -------
+    tuple of str
+        Matched target dimension name(s).
+
+    Raises
+    ------
+    ValueError
+        If a target dimension cannot be unambiguously identified.
+    IndexError
+        If `mask_len` does not match the resolved dimension size(s).
+
+    """
+    matched_epochs = [ename for ename in epoch_names if ename in target.dims]
+    if len(matched_epochs) > 0:
+        if isinstance(target, xr.Dataset) and len(matched_epochs) > 1:
+            sized = [ename for ename in matched_epochs
+                     if target.sizes[ename] == mask_len]
+            if len(sized) == 0:
+                raise IndexError(' '.join((
+                    'Boolean mask length', repr(mask_len),
+                    'does not match epoch dimension sizes.')))
+            return tuple(sized)
+
+        dim = matched_epochs[0]
+        if target.sizes[dim] != mask_len:
+            raise IndexError(' '.join((
+                'Boolean mask length', repr(mask_len),
+                'does not match dimension', repr(dim), 'size',
+                repr(target.sizes[dim]))))
+        return (dim,)
+
+    if len(target.dims) == 1:
+        dim = next(iter(target.dims))
+        if target.sizes[dim] != mask_len:
+            raise IndexError(' '.join((
+                'Boolean mask length', repr(mask_len),
+                'does not match dimension', repr(dim), 'size',
+                repr(target.sizes[dim]))))
+        return (dim,)
+
+    raise ValueError(' '.join((
+        'Unable to match 1-D boolean mask to dimensions',
+        repr(tuple(target.dims)),
+        'without an epoch dimension; pass an xr.DataArray mask.')))
+
+
+def _normalize_xarray_mask(mask, target, epoch_names):
+    """Validate and normalize a boolean mask for an xarray target.
+
+    Parameters
+    ----------
+    mask : array-like or xr.DataArray
+        Boolean mask (1-D or N-D).
+    target : xr.DataArray or xr.Dataset
+        Target xarray object.
+    epoch_names : list of str
+        Candidate epoch dimension names in priority order.
+
+    Returns
+    -------
+    mask_da : xr.DataArray or NoneType
+        Boolean DataArray aligned to `target`, or None when a 1-D unlabeled
+        mask applies to multiple epoch dimensions of a Dataset.
+    mask_dims : tuple of str
+        Dimension names matched by the mask.
+    mask_np : np.ndarray
+        Boolean NumPy array with values of `mask`.
+
+    Raises
+    ------
+    ValueError
+        If mask dimensionality or dimensions are incompatible with `target`.
+    IndexError
+        If mask shape, length, or coordinates do not match `target`.
+
+    """
+    if isinstance(target, xr.Dataset) and np.ndim(mask) > 1:
+        raise ValueError(' '.join(('Multidimensional boolean masks are only',
+                                   'supported for a single data variable.')))
+
+    if isinstance(mask, xr.DataArray):
+        return _validate_dataarray_mask(mask, target)
+
+    mask_np = np.asarray(mask, dtype=bool)
+    if mask_np.ndim == 1:
+        mask_dims = _resolve_1d_xarray_mask_dims(len(mask_np), target,
+                                                 epoch_names)
+        if len(mask_dims) == 1:
+            dim = mask_dims[0]
+            coords = ({dim: target.coords[dim]}
+                      if dim in target.coords else None)
+            mask_da = xr.DataArray(mask_np, dims=(dim,), coords=coords)
+        else:
+            mask_da = None
+        return mask_da, mask_dims, mask_np
+
+    if mask_np.ndim > target.ndim:
+        raise ValueError(' '.join((
+            'Boolean mask dimensionality', repr(mask_np.ndim),
+            'exceeds variable dimensionality', repr(target.ndim))))
+    if mask_np.shape != target.shape[:mask_np.ndim]:
+        raise IndexError(' '.join((
+            'Boolean mask shape', repr(mask_np.shape),
+            'does not match variable shape', repr(target.shape))))
+
+    mask_dims = target.dims[:mask_np.ndim]
+    coords = {dim: target.coords[dim] for dim in mask_dims
+              if dim in target.coords}
+    mask_da = xr.DataArray(mask_np, dims=mask_dims, coords=coords)
+    return mask_da, mask_dims, mask_np
+
+
+def _getitem_xarray_mask(mask, target, epoch_names):
+    """Select xarray data using a 1-D or N-D boolean mask.
+
+    Parameters
+    ----------
+    mask : array-like or xr.DataArray
+        Boolean mask (1-D or N-D).
+    target : xr.DataArray or xr.Dataset
+        Target xarray object.
+    epoch_names : list of str
+        Candidate epoch dimension names in priority order.
+
+    Returns
+    -------
+    xr.DataArray or xr.Dataset
+        Selected data. For multidimensional masks, returns an `xr.DataArray`
+        indexed pointwise along a `'points'` dimension preserving coordinates.
+
+    """
+    mask_da, mask_dims, mask_np = _normalize_xarray_mask(mask, target,
+                                                         epoch_names)
+    if mask_np.ndim == 1:
+        if mask_da is not None:
+            return target.isel({mask_dims[0]: mask_da})
+        return target.isel({dim: mask_np for dim in mask_dims})
+
+    point_dim = 'points'
+    while point_dim in target.dims or point_dim in target.coords:
+        point_dim = '_' + point_dim
+
+    idx = np.where(mask_np)
+    indict = {dim: xr.DataArray(ind, dims=point_dim)
+              for dim, ind in zip(mask_dims, idx)}
+    return target.isel(indict)
+
+
+def _setitem_xarray_mask(da, mask, in_data, epoch_names):
+    """Return a copy of `da` updated where `mask` is True.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Existing xarray DataArray variable.
+    mask : array-like or xr.DataArray
+        Boolean mask (1-D or N-D).
+    in_data : scalar or array-like
+        Replacement scalar, full-shape array, aligned `xr.DataArray`, or
+        array matching the shape of the masked elements.
+    epoch_names : list of str
+        Candidate epoch dimension names in priority order.
+
+    Returns
+    -------
+    xr.DataArray
+        Updated DataArray with preserved dimensions, coordinates, and attrs.
+
+    """
+    mask_da, mask_dims, mask_np = _normalize_xarray_mask(mask, da, epoch_names)
+    attrs = dict(da.attrs)
+
+    # Extract NumPy scalar from 0-D DataArray to avoid stray scalar coordinates
+    if isinstance(in_data, xr.DataArray) and in_data.ndim == 0:
+        in_data = in_data.values[()]
+
+    # Scalar replacement (fast vectorized path via xarray .where)
+    if isinstance(in_data, (str, bytes)) or np.ndim(in_data) == 0:
+        res = da.where(~mask_da, in_data)
+        res.attrs = attrs
+        return res
+
+    # Aligned DataArray replacement whose dims & sizes match target dims
+    if (isinstance(in_data, xr.DataArray)
+            and all(dim in da.dims and in_data.sizes[dim] == da.sizes[dim]
+                    for dim in in_data.dims)):
+        res = da.where(~mask_da, in_data)
+        res.attrs = attrs
+        return res
+
+    in_arr = np.asarray(in_data)
+
+    # Full-shape replacement array matching da.shape
+    if in_arr.shape == da.shape:
+        in_da = xr.DataArray(in_arr, dims=da.dims, coords=da.coords)
+        res = da.where(~mask_da, in_da)
+        res.attrs = attrs
+        return res
+
+    # Subset replacement values matching only the True positions
+    idx = np.where(mask_np)
+    idx_map = dict(zip(mask_dims, idx))
+    np_idx = tuple(idx_map[dim] if dim in idx_map else slice(None)
+                   for dim in da.dims)
+
+    if int(np.count_nonzero(mask_np)) == 0:
+        # Validate shape compatibility without altering dtype
+        np.broadcast_to(in_arr, da.values[np_idx].shape)
+        return da.copy(deep=True)
+
+    out_dtype = np.result_type(da.dtype, in_arr.dtype)
+    vals = da.values.astype(out_dtype, copy=True)
+    vals[np_idx] = in_arr
+    return da.copy(data=vals)
+
 
 # Hidden variable to store pysat reserved keywords. Defined here, since these
 # values are used by both the Instrument class and a function defined below.

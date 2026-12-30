@@ -333,8 +333,9 @@ the data at the :py:class:`pysat.Instrument` level that behaves the same whether
     # Assignment through datetime slicing
     dmsp[start:stop, 'ti'] = sub_array
 
-Note that :py:func:`np.where` may be used to select a subset of data using
-either the convenient access or standard pandas or xarray selection methods.
+Note that :py:func:`np.where` or boolean masks may be used to select or update
+a subset of data using either the convenient access or standard pandas or xarray
+selection methods.
 
 .. code:: python
 
@@ -347,7 +348,26 @@ is equivalent to
 
 .. code:: python
 
-   dmsp.data = vefi[(dmsp['mlat'] < 5) & (dmsp['mlat'] > -5)]
+   mask = (dmsp['mlat'] < 5) & (dmsp['mlat'] > -5)
+   dmsp.data = dmsp[mask]
+
+Boolean masks can also be used for variable access and assignment across both
+pandas and xarray :py:class:`pysat.Instrument` objects, including
+multidimensional xarray variables. For multidimensional boolean masks on xarray
+variables, data access returns an :py:class:`xarray.DataArray` indexed pointwise
+along a ``'points'`` dimension with original coordinates preserved.
+
+.. code:: python
+
+   # 1-D boolean mask access and assignment
+   mask = (dmsp['mlat'] < 5) & (dmsp['mlat'] > -5)
+   equatorial_ti = dmsp[mask, 'ti']
+   dmsp[mask, 'ti'] = np.nan
+
+   # Multidimensional boolean mask on an xarray Instrument variable
+   nd_mask = nd_inst['profiles'] < 0
+   neg_vals = nd_inst[nd_mask, 'profiles']
+   nd_inst[nd_mask, 'profiles'] = np.nan
 
 See the :ref:`api-instrument` section for more information.
 
